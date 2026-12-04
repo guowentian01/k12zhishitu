@@ -1,8 +1,6 @@
 (function (global) {
   'use strict';
 
-  const STEM_SUBJECTS = new Set(['math', 'physics', 'chemistry', 'biology', 'science', 'geography']);
-
   const DEMO_CASES = [
     {
       id: 'demo-math',
@@ -28,7 +26,7 @@
       id: 'demo-chinese',
       tag: '文科 · 语文',
       title: '九上语文《沁园春·雪》鉴赏错题',
-      desc: '词作意象与借景抒情分析偏题，溯源后匹配文科精讲视频占位',
+      desc: '词作意象与借景抒情分析偏题，沿先修星链复核诗词鉴赏基础',
       subject: 'chinese',
       topicId: 'cnc_j127',
       problemSummary: '赏析《沁园春·雪》上阕写景句子的作用，学生只答出了“写雪景很美”，漏掉借景抒情与铺垫作用。',
@@ -45,18 +43,47 @@
       .replace(/"/g, '&quot;');
   }
 
+  function downloadReport(title, content) {
+    const html = `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)}</title>
+<style>
+body { max-width: 820px; margin: 30px auto; padding: 0 20px; font: 16px/1.65 system-ui, sans-serif; color: #192538; overflow-wrap: anywhere; }
+h1 { margin-bottom: 6px; color: #182e53; }
+h3 { margin-top: 26px; color: #244d79; border-bottom: 1px solid #cbd5e1; }
+h4, p { margin: 6px 0; }
+.report-evidence, .report-plan li { margin-bottom: 12px; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px; break-inside: avoid; }
+.report-plan { padding-left: 25px; }
+.report-note, footer { color: #475569; font-size: 14px; }
+footer { margin-top: 24px; }
+@media print { body { max-width: none; margin: 0; padding: 0; } h3 { break-after: avoid; } }
+</style></head><body><h1>知识星图 · 诊断报告</h1>${content}</body></html>`;
+    const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = title.replace(/[\\/:*?"<>|]/g, '_') + '.html';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   class DiagnoseFlow {
     constructor(ctx) {
       this.ctx = ctx; // { topicMap, prereqMap, loadQuestions, getSubjectName, getGradeLabel, onStatusUpdate, onLocateTopic, getAIConfig }
       this.modalEl = document.getElementById('diagnose-modal');
       this.bodyEl = document.getElementById('diag-body');
       this.stepperEl = document.getElementById('diag-stepper');
-
       this.reset();
     }
 
     reset() {
       this.step = 1;
+      this.visionRequest?.abort();
+      this.visionRequest = null;
+      this.imageRead = null;
+      this.imageError = '';
       this.imageDataUrl = null;
       this.aiResult = null;
       this.subjectHint = 'all';
@@ -67,7 +94,7 @@
       this.currentTopicId = null;
       this.queue = [];           // stack/queue of topicIds to test
       this.tested = new Map();   // topicId -> 'mastered' | 'weak'
-      this.traceLog = [];        // [{ id, status, reason }]
+      this.traceLog = [];        // Ordered answer evidence for the current session
       this.currentQuestion = null;
       this.answeredCurrent = false;
       this.rootCauseId = null;
@@ -82,7 +109,7 @@
         if (t) {
           this.aiResult = {
             problemSummary: `直接从知识点「${t.name}」发起前置溯源诊断`,
-            errorAnalysis: '系统将先考查该目标知识点；如果答错，会自动沿先修依赖图谱向上回溯，直到定位真正卡住孩子的根因知识点。',
+            errorAnalysis: '系统将先考查该目标知识点；如果答错，会自动沿先修依赖图谱向上回溯，帮助找到值得优先复核的知识点。',
             matches: [{ id: t.id, confidence: 1, reason: '手动选定目标知识点' }]
           };
           this.startTraceback(t.id);
@@ -94,6 +121,11 @@
 
     close() {
       this.modalEl.classList.add('hidden');
+      this.visionRequest?.abort();
+      this.visionRequest = null;
+      this.imageRead = null;
+      this.imageDataUrl = null;
+      this.bodyEl.replaceChildren();
     }
 
     _updateStepper(stepNum) {
@@ -110,11 +142,11 @@
     renderStep1() {
       this._updateStepper(1);
       const aiCfg = this.ctx.getAIConfig();
-      const hasKey = !!(aiCfg && aiCfg.apiKey);
+      const hasKey = !!aiCfg?.apiKey;
 
       this.bodyEl.innerHTML = `
         <div class="upload-zone" id="upload-zone">
-          <input type="file" id="file-input" accept="image/*" class="hidden" />
+          <input type="file" id="file-input" accept="image/jpeg,image/png,image/webp" class="hidden" />
           ${this.imageDataUrl ? `
             <img src="${this.imageDataUrl}" class="upload-preview-img" alt="错题预览" />
             <div style="font-size:12px;color:var(--muted);">点击或拖入新图片替换</div>
@@ -124,6 +156,9 @@
             <div class="muted" style="font-size:12px;">支持手写作业、试卷截图、练习册拍照（JPG / PNG / WebP）</div>
           `}
         </div>
+
+        ${this.imageError ? `<p class="muted" role="alert">${esc(this.imageError)}</p>` : ''}
+        ${hasKey ? `<p class="muted" style="font-size:12px">请先裁掉姓名、学校、班级、学号等信息。点击识别后，图片将发送至你配置的模型服务。本站不保存原图。</p>` : ''}
 
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px;">
           <div class="form-group" style="margin:0;">
@@ -139,7 +174,7 @@
             <label>年级倾向（可选）</label>
             <select id="diag-grade-hint">
               <option value="all">不限年级</option>
-              ${[1,2,3,4,5,6,7,8,9,10,11,12,13,14].map(g =>
+              ${[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16].map(g =>
                 `<option value="${g}" ${String(this.gradeHint) === String(g) ? 'selected' : ''}>${this.ctx.getGradeLabel(g)}</option>`
               ).join('')}
             </select>
@@ -150,19 +185,19 @@
           <div style="font-size:12px;color:var(--muted);">
             ${hasKey
               ? `✅ 已配置多模态模型：<strong>${esc(aiCfg.model || 'gpt-4o-mini')}</strong>`
-              : `💡 当前未配置 API Key（点击右上角 ⚙️ 可随时接入任意 OpenAI 兼容视觉模型）`
+              : '可以手动选择知识点，或在设置里接入视觉模型。'
             }
           </div>
           <div style="display:flex;gap:8px;">
             ${this.imageDataUrl ? `
-              <button id="run-ai-btn" class="btn-primary">✨ ${hasKey ? 'AI 识别错题知识点' : '用演示/手动模式继续'}</button>
+              <button id="run-ai-btn" class="btn-primary">${hasKey ? 'AI 识别错题知识点' : '手动选择知识点'}</button>
             ` : ''}
           </div>
         </div>
 
         <div style="margin-top:22px;padding-top:16px;border-top:1px solid var(--border);">
           <div style="font-size:13px;font-weight:700;margin-bottom:4px;">⚡ 零配置一键体验（内置典型错题场景）</div>
-          <div class="muted" style="font-size:12px;">无需 API Key，直接体验「错题识别 → 沿先修图谱逐层考测 → 锁定卡点 → 理科实验/文科视频补漏」完整闭环：</div>
+          <div class="muted" style="font-size:12px;">无需 API Key，直接体验「错题识别 → 沿先修图谱逐层考测 → 整理作答证据与复核建议」完整闭环：</div>
           <div class="demo-grid">
             ${DEMO_CASES.map(d => `
               <button class="demo-card" data-demo="${d.id}">
@@ -205,6 +240,7 @@
           const demo = DEMO_CASES.find(x => x.id === btn.dataset.demo);
           if (!demo) return;
           this.aiResult = {
+            isDemo: true,
             problemSummary: demo.problemSummary,
             errorAnalysis: demo.errorAnalysis,
             matches: [{ id: demo.topicId, confidence: 0.96, reason: 'AI 视觉识别与错因语义匹配（演示数据）' }]
@@ -214,18 +250,42 @@
       });
     }
 
-    _handleImageFile(file) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        this.imageDataUrl = reader.result;
-        this.renderStep1();
-      };
-      reader.readAsDataURL(file);
+    async _handleImageFile(file) {
+      const reading = {};
+      this.imageRead = reading;
+      this.imageDataUrl = null;
+      const image = new Image();
+      const url = URL.createObjectURL(file);
+      try {
+        if (file.size > 20 * 1024 * 1024) throw new Error('图片超过 20 MB，请裁剪后再上传。');
+        image.src = url;
+        await image.decode();
+        if (this.imageRead !== reading) return;
+        const scale = Math.min(1, 1800 / Math.max(image.naturalWidth, image.naturalHeight));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        const ctx = canvas.getContext('2d', { alpha: false });
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+        this.imageDataUrl = canvas.toDataURL('image/jpeg', 0.89);
+        this.imageError = '';
+      } catch (error) {
+        if (this.imageRead !== reading) return;
+        this.imageError = file.size > 20 * 1024 * 1024
+          ? error.message
+          : '无法读取这张图片，请改用 JPG、PNG 或 WebP。';
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      this.renderStep1();
     }
 
     async _runAIVision() {
       const aiCfg = this.ctx.getAIConfig();
-      if (!aiCfg || !aiCfg.apiKey) {
+      if (!this.imageDataUrl) return;
+      if (!aiCfg?.apiKey) {
         // Fallback: let user pick matched topic manually right in Step 2!
         const fallbackTopic = this._pickFallbackTopic();
         this.aiResult = {
@@ -233,10 +293,16 @@
           errorAnalysis: '你可以在下方搜索并选择这道错题对应的知识点，随后立刻启动先修图谱溯源考测；或在右上角 ⚙️ 填入 API Key 开启自动识图。',
           matches: fallbackTopic ? [{ id: fallbackTopic.id, confidence: 0.85, reason: '默认推荐起始知识点（可在下方自由更换）' }] : []
         };
+        this.imageDataUrl = null;
         this.renderStep2();
         return;
       }
 
+      const controller = new AbortController();
+      this.visionRequest = controller;
+      const signal = controller.signal;
+      const imageDataUrl = this.imageDataUrl;
+      this.imageDataUrl = null;
       this._updateStepper(2);
       this.bodyEl.innerHTML = `
         <div style="text-align:center;padding:56px 20px;">
@@ -255,8 +321,9 @@
             const res = await fetch('./api/diagnose-image', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
+              signal,
               body: JSON.stringify({
-                imageDataUrl: this.imageDataUrl,
+                imageDataUrl,
                 subjectHint: this.subjectHint,
                 gradeHint: this.gradeHint,
                 apiBase: aiCfg.apiBase,
@@ -265,7 +332,8 @@
               })
             });
             if (res.ok) data = await res.json();
-          } catch {
+          } catch (error) {
+            if (signal.aborted) throw error;
             // Fall through to direct browser call
           }
         }
@@ -290,6 +358,7 @@
           const endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
           const res = await fetch(endpoint, {
             method: 'POST',
+            signal,
             headers: {
               'Content-Type': 'application/json',
               'Authorization': `Bearer ${aiCfg.apiKey}`
@@ -306,7 +375,7 @@
                   role: 'user',
                   content: [
                     { type: 'text', text: `学科倾向：${this.subjectHint}，年级倾向：${this.gradeHint}。\n候选知识点（ID|名称|年级|章节）：\n${candidateList}` },
-                    { type: 'image_url', image_url: { url: this.imageDataUrl } }
+                    { type: 'image_url', image_url: { url: imageDataUrl } }
                   ]
                 }
               ]
@@ -322,6 +391,7 @@
           data = JSON.parse(cleaned);
         }
 
+        if (signal.aborted) return;
         const validMatches = (data.matches || []).filter(m => this.ctx.topicMap.has(m.id));
         if (validMatches.length === 0) {
           const fb = this._pickFallbackTopic();
@@ -329,17 +399,20 @@
         }
         this.aiResult = {
           problemSummary: data.problemSummary || '已完成图片识别',
-          errorAnalysis: data.errorAnalysis || '',
+          errorAnalysis: validMatches.length ? data.errorAnalysis || '' : '未能匹配知识点，请从下方手动选择。',
           matches: validMatches
         };
         this.renderStep2();
       } catch (err) {
+        if (signal.aborted) return;
         this.aiResult = {
           problemSummary: 'AI 接口调用异常：' + err.message,
-          errorAnalysis: '你可以检查 ⚙️ 模型配置，或者直接在下方搜索并选定这道题对应的知识点继续诊断。',
-          matches: [this._pickFallbackTopic()].filter(Boolean).map(t => ({ id: t.id, confidence: 0.75, reason: '候选知识点' }))
+          errorAnalysis: '你可以检查模型配置，或在下方搜索知识点继续诊断。',
+          matches: []
         };
         this.renderStep2();
+      } finally {
+        if (this.visionRequest === controller) this.visionRequest = null;
       }
     }
 
@@ -549,7 +622,7 @@
               </div>
               <div id="short-judge" class="hidden" style="margin-top:10px;display:flex;gap:8px;align-items:center;">
                 <span class="muted" style="font-size:12px;">核对后请如实判定：</span>
-                <button id="judge-right" class="btn-primary" style="background:linear-gradient(135deg,#059669,#10b981);">✓ 我做对了（已掌握）</button>
+                <button id="judge-right" class="btn-primary" style="background:linear-gradient(135deg,#059669,#10b981);">✓ 我做对了</button>
                 <button id="judge-wrong" class="btn-primary" style="background:linear-gradient(135deg,#dc2626,#ef4444);">✗ 没做对（继续向上溯源）</button>
               </div>
             `}
@@ -558,13 +631,13 @@
           ` : `
             <div class="muted">该知识点暂无配套题，请直接判定掌握情况：</div>
             <div style="margin-top:12px;display:flex;gap:10px;">
-              <button id="judge-right" class="btn-primary">✓ 已掌握</button>
-              <button id="judge-wrong" class="btn-ghost">✗ 没掌握（继续溯源）</button>
+              <button id="judge-right" class="btn-primary">✓ 自评会做</button>
+              <button id="judge-wrong" class="btn-ghost">✗ 自评不会（继续溯源）</button>
             </div>
           `}
         </div>
 
-        <div style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;">
+        <div style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
           <button id="stop-trace-btn" class="btn-ghost">结束诊断并生成报告</button>
           <div id="next-step-slot"></div>
         </div>
@@ -588,7 +661,7 @@
               else if (b.dataset.key === key && !isRight) b.classList.add('wrong');
             });
 
-            this._recordAnswer(isRight, q);
+            this._recordAnswer(isRight, q, key);
           });
         });
       }
@@ -613,11 +686,11 @@
       if (jWrong) jWrong.addEventListener('click', () => { if (!this.answeredCurrent) { this.answeredCurrent = true; this._recordAnswer(false, q); } });
     }
 
-    _recordAnswer(isRight, q) {
+    _recordAnswer(isRight, q, selectedKey) {
       const id = this.currentTopicId;
       const status = isRight ? 'mastered' : 'weak';
       this.tested.set(id, status);
-      this.traceLog.push({ id, status });
+      this.traceLog.push({ id, status, question: q, selectedKey });
       if (this.ctx.onStatusUpdate) this.ctx.onStatusUpdate(id, status);
 
       let nextHint = '';
@@ -637,15 +710,15 @@
           // No untested prerequisites left -> we hit the root cause!
           this.rootCauseId = id;
           this.queue = [];
-          nextHint = `已回溯到最底层未掌握节点，即将锁定最终卡点！`;
+          nextHint = `已找到一个需要优先复核的知识点。`;
         }
       } else {
         if (id === this.originTopicId) {
           this.allMastered = true;
           this.queue = [];
-          nextHint = `太棒了！目标知识点答对了，看来原题只是一时粗心。`;
+          nextHint = `目标知识点本题答对，可以查看本次诊断报告。`;
         } else {
-          nextHint = `该前置知识点已掌握 ✓！继续检查是否还有其他薄弱前置，或直接锁定卡点。`;
+          nextHint = `该前置知识点本题通过。可继续检查其他待测知识点。`;
         }
       }
 
@@ -654,7 +727,7 @@
         fb.style.borderLeftColor = isRight ? 'var(--green)' : 'var(--red)';
         fb.innerHTML = `
           <div style="font-weight:700;color:${isRight ? 'var(--green)' : 'var(--red)'};margin-bottom:4px;">
-            ${isRight ? '✓ 回答正确，该知识点判定为「已掌握」' : '✗ 回答有误，该知识点判定为「薄弱」'}
+            ${selectedKey != null ? (isRight ? '✓ 本题答对' : '✗ 本题答错') : (isRight ? '✓ 本次自评通过' : '✗ 本次自评未通过')}
           </div>
           ${q ? `<div><strong>正确答案：</strong>${esc(q.answer)}</div>` : ''}
           ${q && q.explanation ? `<div class="muted" style="margin-top:4px;">解析：${esc(q.explanation)}</div>` : ''}
@@ -666,12 +739,12 @@
       const nextSlot = document.getElementById('next-step-slot');
       if (nextSlot) {
         const hasMore = this.queue.some(x => !this.tested.has(x));
-        nextSlot.innerHTML = `<button id="go-next-q" class="btn-primary">${hasMore ? '继续考测下一前置 →' : '查看卡点与补漏方案 →'}</button>`;
+        nextSlot.innerHTML = `<button id="go-next-q" class="btn-primary">${hasMore ? '继续考测下一前置 →' : '查看诊断报告 →'}</button>`;
         document.getElementById('go-next-q').addEventListener('click', () => this._advanceNextTopic());
       }
     }
 
-    /* ================= STEP 4: ROOT CAUSE & INTERVENTION PLACEHOLDER ================= */
+    /* ================= STEP 4: DIAGNOSIS REPORT ================= */
     _finalizeDiagnosis() {
       // Determine root cause: deepest weak node whose tested prerequisites are all mastered (or has no weak prerequisites)
       if (!this.rootCauseId && !this.allMastered) {
@@ -699,108 +772,100 @@
 
     renderStep4() {
       this._updateStepper(4);
-      const targetId = this.rootCauseId || this.originTopicId;
-      const rootTopic = this.ctx.topicMap.get(targetId);
-      const isStem = rootTopic ? STEM_SUBJECTS.has(rootTopic.subject) : true;
+      this.imageDataUrl = null;
+      const origin = this.ctx.topicMap.get(this.originTopicId);
+      const focus = this.ctx.topicMap.get(this.rootCauseId) || origin;
+      const title = `知识星图诊断报告 · ${origin.name}`;
+      const topicLabel = topic => [this.ctx.getSubjectName(topic.subject),
+        this.ctx.getGradeLabel(topic.grade), topic.chapter].filter(Boolean).join(' · ');
+      const records = this.traceLog;
+      const needsReview = records.filter(record => record.status === 'weak');
+      const focusOrder = [
+        ...needsReview.filter(record => record.id === this.rootCauseId),
+        ...needsReview.filter(record => record.id !== this.rootCauseId).reverse()
+      ];
+      const checked = needsReview.length ? needsReview.map(record => record.id) : [origin.id];
+      const untested = [...new Set([
+        ...this.queue,
+        ...checked.flatMap(id => (this.ctx.prereqMap.get(id) || []).map(p => p.prerequisiteId))
+      ])].filter(id => this.ctx.topicMap.has(id) && !this.tested.has(id));
 
-      const chainHtml = this.traceLog.map(item => {
-        const t = this.ctx.topicMap.get(item.id);
-        const cls = item.id === this.rootCauseId ? 'root' : item.status;
-        const icon = item.id === this.rootCauseId ? '⭐ 卡点' : (item.status === 'mastered' ? '✓' : '✗');
-        return `<span class="trace-node ${cls}">${icon} ${esc(t ? t.name : item.id)}</span>`;
-      }).join('<span class="trace-arrow">→</span>');
+      const summary = this.rootCauseId
+        ? (focus.id === origin.id
+          ? `「${origin.name}」本次待复核。建议先核对该知识点的作答过程，再决定是否补测前置。`
+          : `建议先复核「${focus.name}」，再回到目标知识点「${origin.name}」核对应用。`)
+        : this.allMastered ? '目标知识点本次通过。可复看原题过程，确认卡在读题、方法选择、计算还是表达。'
+        : '本次尚无作答记录。建议从目标知识点开始，补齐考测证据后再判断。';
+      const evidence = records.map(({ id, status, question, selectedKey }) => {
+        const topic = this.ctx.topicMap.get(id);
+        const passed = status === 'mastered';
+        const isChoice = selectedKey != null;
+        const result = isChoice ? (passed ? '答对' : '答错') : (passed ? '自评通过' : '自评未通过');
+        const formatChoice = key => [key, question.choices?.find(choice => choice.key === key)?.text].filter(Boolean).join(' · ');
+        return `<article class="report-evidence">
+          <h4>${esc(topic.name)} <span class="report-result ${passed ? 'pass' : 'review'}">${result}</span></h4>
+          <p class="report-note">${esc(topicLabel(topic))} · ${isChoice ? '选择题自动判分' : question ? '核对参考答案后自评' : '暂无配套题，直接自评'}</p>
+          ${question ? `<p><strong>题目</strong> ${esc(question.prompt)}</p>
+            ${isChoice ? `<p><strong>本次选择</strong> ${esc(formatChoice(selectedKey))}</p>` : ''}
+            <p><strong>参考答案</strong> ${esc(isChoice ? formatChoice(question.answer) : question.answer)}</p>
+            ${question.explanation ? `<p><strong>题目解析</strong> ${esc(question.explanation)}</p>` : ''}` : ''}
+        </article>`;
+      }).join('');
 
-      const interventionHtml = isStem ? `
-        <div class="placeholder-stage" data-slot="stem-interactive-lab" data-topic-id="${esc(rootTopic.id)}" data-subject="${esc(rootTopic.subject)}">
-          <div class="placeholder-stage-bar">
-            <span style="font-weight:700;color:var(--cyan);">🧪 理科交互式探索实验（功能占位模块）</span>
-            <span class="badge badge-cyan">STEM Interactive Lab Slot</span>
-          </div>
-          <div class="placeholder-canvas-mock">
-            <div class="placeholder-icon-ring">⚗️</div>
-            <div style="font-size:16px;font-weight:700;margin-bottom:6px;">
-              「${esc(rootTopic.name)}」互动实验台 — 待接入
-            </div>
-            <div class="muted" style="max-width:520px;margin:0 auto;font-size:13px;">
-              系统检测到该卡点属于<strong>理科（${this.ctx.getSubjectName(rootTopic.subject)}）</strong>。后续可在此槽位挂载 Canvas / GeoGebra / Three.js 交互式实验课件，让学生通过拖拽参数、动手推导彻底打通概念。
-            </div>
-            <div class="slot-meta">
-              <span class="slot-pill">slot: stem-interactive-lab</span>
-              <span class="slot-pill">topicId: ${esc(rootTopic.id)}</span>
-              <span class="slot-pill">grade: ${this.ctx.getGradeLabel(rootTopic.grade)}</span>
-            </div>
-          </div>
-        </div>
-      ` : `
-        <div class="placeholder-stage" data-slot="humanities-video-lesson" data-topic-id="${esc(rootTopic.id)}" data-subject="${esc(rootTopic.subject)}">
-          <div class="placeholder-stage-bar">
-            <span style="font-weight:700;color:var(--purple);">🎬 文科精讲微课视频（功能占位模块）</span>
-            <span class="badge badge-purple">Humanities Video Slot</span>
-          </div>
-          <div class="placeholder-canvas-mock">
-            <div class="placeholder-icon-ring video-ring">▶</div>
-            <div style="font-size:16px;font-weight:700;margin-bottom:6px;">
-              「${esc(rootTopic.name)}」精讲微课视频 — 待接入
-            </div>
-            <div class="muted" style="max-width:520px;margin:0 auto;font-size:13px;">
-              系统检测到该卡点属于<strong>文科（${this.ctx.getSubjectName(rootTopic.subject)}）</strong>。后续可在此槽位挂载 3–5 分钟知识点精讲视频、思维导图讲义与高频考点拆解。
-            </div>
-            <div class="slot-meta">
-              <span class="slot-pill">slot: humanities-video-lesson</span>
-              <span class="slot-pill">topicId: ${esc(rootTopic.id)}</span>
-              <span class="slot-pill">grade: ${this.ctx.getGradeLabel(rootTopic.grade)}</span>
-            </div>
-          </div>
-        </div>
-      `;
+      const reviewPlan = focusOrder.map(record => {
+        const topic = this.ctx.topicMap.get(record.id);
+        const location = topic.chapter ? `翻到「${topic.chapter}」，` : '';
+        const action = record.selectedKey != null
+          ? '请学生先解释为什么选了这个选项，再对照解析指出哪一步用错了条件、概念或规则。'
+          : '请学生独立口述思路或写出关键步骤，由老师核对概念、条件和过程。';
+        return `<li><strong>${esc(topic.name)}</strong>
+          ${topic.description ? `<p><strong>复核目标</strong> ${esc(topic.description)}</p>` : ''}
+          <p>${esc(location)}${action}随后换一道同考点、不同题面的问题，确认能独立说清依据并完成关键步骤。</p></li>`;
+      }).join('');
+      const followUp = needsReview.length
+        ? `复核完上述知识点后，请学生重新解释「${origin.name}」相关题目的关键步骤，再做一次独立判断。能说明为什么这样做、遇到什么条件不能这样做，可作为本轮复核通过的依据。`
+        : this.allMastered
+          ? `请学生复述「${origin.name}」相关题目的条件、所用方法和关键依据，再换一道题面不同的同考点题确认是否能独立完成。`
+          : `先完成「${origin.name}」的考测，并让学生保留关键作答步骤，方便老师区分知识理解和解题过程的问题。`;
+      const stamp = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' }).format(new Date());
+      const content = `
+        <p class="report-note">${this.aiResult?.isDemo ? '演示数据 · ' : ''}生成时间（北京时间） ${esc(stamp)}</p>
+        <h3>诊断概览</h3>
+        <p><strong>目标知识点</strong> ${esc(origin.name)} · ${esc(topicLabel(origin))}</p>
+        <p><strong>本次覆盖</strong> 已记录 ${records.length} 个知识点 · ${records.length - needsReview.length} 个通过 · ${needsReview.length} 个待复核</p>
+        <p>${esc(summary)}</p>
+        <p class="report-note">每个知识点本次最多考查一题，部分结果来自自评。结论供老师结合原题、解题过程与课堂表现复核。</p>
+        <h3>老师跟进建议</h3>
+        ${reviewPlan ? `<ol class="report-plan">${reviewPlan}</ol>` : ''}
+        <p><strong>下一步</strong> ${esc(followUp)}</p>
+        <h3>逐项作答记录</h3>
+        ${evidence || '<p>尚无作答记录。</p>'}
+        <h3>本次覆盖边界</h3>
+        <p>${untested.length ? `以下已考查范围附近的知识点暂无本次结果，可在复核仍有疑问时按需补测。<br>${untested.map(id => esc(this.ctx.topicMap.get(id).name)).join('、')}`
+          : '本报告仅覆盖上面实际记录的知识点。'}</p>
+        <footer class="report-note">知识图谱及题库数据来自 <a href="https://github.com/xiaoyang111222/cn-math-taxonomy">xiaoyang111222 / cn-math-taxonomy</a>，采用 <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a> 许可。知识星图按本次测评整理。</footer>`;
 
       this.bodyEl.innerHTML = `
-        <div class="root-banner">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-            <div>
-              <div style="font-size:12px;color:var(--amber);font-weight:700;">
-                ${this.allMastered ? '🎉 目标知识点已过关' : '⭐ 已精准锁定卡住孩子的根因知识点'}
-              </div>
-              <div style="font-size:20px;font-weight:800;margin-top:4px;">
-                ${esc(rootTopic.name)}
-                <span class="badge" style="margin-left:6px;">${this.ctx.getSubjectName(rootTopic.subject)} · ${this.ctx.getGradeLabel(rootTopic.grade)}</span>
-              </div>
-              <div class="muted" style="font-size:13px;margin-top:4px;">${esc(rootTopic.description || '')}</div>
-            </div>
-            <button id="locate-root-btn" class="btn-primary">✨ 在星图中定位此星</button>
-          </div>
-        </div>
+        <section class="diagnosis-report">
+          <header class="diagnosis-report-header">
+            <h3>诊断报告</h3>
+            <button id="download-diagnosis" type="button" class="btn-primary">下载报告（HTML）</button>
+          </header>
+          <div class="diagnosis-report-content">${content}</div>
+        </section>
+        <div class="modal-footer-actions">
+          <button id="diag-again-btn" class="btn-ghost">诊断下一道错题</button>
+          <button id="finish-diag-btn" class="btn-primary">返回星图查看${this.rootCauseId ? '待复核点' : '目标知识点'}</button>
+        </div>`;
 
-        ${this.traceLog.length ? `
-          <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">完整溯源路径：</div>
-          <div class="trace-chain">${chainHtml}</div>
-        ` : ''}
-
-        ${interventionHtml}
-
-        <div style="margin-top:18px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-          <button id="diag-again-btn" class="btn-ghost">📷 诊断下一道错题</button>
-          <div style="display:flex;gap:8px;">
-            <button id="retest-root-btn" class="btn-ghost">🔄 再测一遍巩固</button>
-            <button id="finish-diag-btn" class="btn-primary">完成并返回星图</button>
-          </div>
-        </div>
-      `;
-
-      document.getElementById('locate-root-btn').addEventListener('click', () => {
-        this.close();
-        if (this.ctx.onLocateTopic) this.ctx.onLocateTopic(rootTopic.id);
-      });
+      document.getElementById('download-diagnosis').addEventListener('click', () => downloadReport(title, content));
       document.getElementById('diag-again-btn').addEventListener('click', () => {
         this.reset();
         this.renderStep1();
       });
-      document.getElementById('retest-root-btn').addEventListener('click', () => {
-        this.startTraceback(rootTopic.id);
-      });
       document.getElementById('finish-diag-btn').addEventListener('click', () => {
         this.close();
-        if (this.ctx.onLocateTopic) this.ctx.onLocateTopic(rootTopic.id);
+        if (this.ctx.onLocateTopic) this.ctx.onLocateTopic(focus.id);
       });
     }
   }

@@ -7,7 +7,10 @@
       h ^= str.charCodeAt(i);
       h = Math.imul(h, 16777619);
     }
-    return (h >>> 0) / 4294967295;
+    // Mix the final bits so adjacent topic IDs and salts spread independently.
+    h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
   }
 
   const ARM_ORDER = [
@@ -29,6 +32,32 @@
     morality: '#FF6F6F'
   };
 
+  const TAU = Math.PI * 2;
+  const FIELD_SIZE = 1240;
+  const REVEAL_MS = 2350;
+  const HIGH_SCHOOL_BAND = { first: 10, count: 7, inner: 393, outer: 563, light: 0.95, label: '高中' };
+  const HIGH_SCHOOL_LABELS = new Map([['politics', '思想政治'], ['biology', '生物学']]);
+  const BANDS = [
+    { first: 1, count: 6, inner: 42, outer: 202, light: 1.16, label: '小学' },
+    { first: 7, count: 3, inner: 222, outer: 376, light: 0.98, label: '初中' },
+    HIGH_SCHOOL_BAND
+  ];
+
+  function smoothstep(start, end, value) {
+    const t = Math.max(0, Math.min(1, (value - start) / (end - start)));
+    return t * t * (3 - 2 * t);
+  }
+
+  function spiral(radius) {
+    return 0.00226 * radius + 0.24 * Math.sin(radius / 345);
+  }
+
+  function makeLayer(resolution) {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = resolution;
+    return canvas;
+  }
+
   function hexToRgba(hex, alpha) {
     const clean = hex.replace('#', '');
     const r = parseInt(clean.slice(0, 2), 16);
@@ -45,7 +74,9 @@
       this.callbacks = callbacks || {};
 
       this.mode = 'galaxy'; // 'galaxy' | '3d'
-      this.spinning = true;
+      this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      this.spinning = !this.reducedMotion;
+      this.revealStartedAt = null;
       this.rotAngle = 0;
       this.subjectNames = {};
 
@@ -53,11 +84,8 @@
       this.nodeMap = new Map();
       this.edges = [];
       this.armLabels = [];
-      this.orbits = [
-        { r: 205, label: '小学', angle: -0.52 },
-        { r: 380, label: '初中', angle: -0.52 },
-        { r: 560, label: '高中', angle: -0.52 }
-      ];
+      this.galaxyLayer = null;
+      this.revealLayer = null;
 
       this.filter = { subject: 'all', grade: 'all', domain: 'all' };
       this.selectedId = null;
@@ -96,11 +124,13 @@
     setMode(mode) {
       if (this.mode === mode) return;
       this.mode = mode;
+      this.revealStartedAt = null;
       this.fitView(false);
     }
 
     setSpinning(val) {
       this.spinning = !!val;
+      if (!val) this.revealStartedAt = null;
     }
 
     loadUniverse(allTopics, allDeps, subjectNames) {
@@ -118,77 +148,74 @@
         bySubj.get(s).push(t);
       }
 
-      const activeArms = [...bySubj.entries()].filter(([, list]) => list.length > 0);
-      const weights = activeArms.map(([, list]) => Math.max(175, list.length));
-      const totalWeight = weights.reduce((a, b) => a + b, 0);
+      const activeArms = [...bySubj].filter(([, topics]) => topics.length);
+      const armMass = activeArms.map(([, topics]) => Math.sqrt(topics.length));
+      const totalArmMass = armMass.reduce((sum, weight) => sum + weight, 0);
+      const coreAngle = -Math.PI * 0.89;
 
-      const SPIRAL_TWIST = 0.0021;
-      let cursorAng = -Math.PI / 2;
+      // Keep the subject order across bands and give extra room to the subjects in each stage.
+      for (const band of BANDS) {
+        const groups = activeArms.map(([, topics]) =>
+          topics.filter(topic => topic.grade >= band.first && (band === HIGH_SCHOOL_BAND || topic.grade < band.first + band.count))
+        );
+        const masses = groups.map(group => Math.sqrt(group.length));
+        const totalMass = masses.reduce((sum, weight) => sum + weight, 0);
+        if (!totalMass) continue;
 
-      activeArms.forEach(([subj, list], idx) => {
-        const span = (weights[idx] / totalWeight) * Math.PI * 2;
-        const startAng = cursorAng;
-        const midAng = startAng + span / 2;
-        cursorAng += span;
+        let angle = coreAngle;
+        groups.forEach((group, index) => {
+          const [subject] = activeArms[index];
+          const share = 0.44 * armMass[index] / totalArmMass + 0.56 * masses[index] / totalMass;
+          const span = TAU * share;
+          const center = angle + span / 2;
+          angle += span;
+          if (!group.length) return;
 
-        const color = SUBJECT_COLORS[subj] || '#63B4FF';
-
-        // Perimeter subject label (rotates with the galaxy)
-        const labelR = 602;
-        const labelAng = midAng + labelR * SPIRAL_TWIST;
-        this.armLabels.push({
-          bx: Math.cos(labelAng) * labelR,
-          by: Math.sin(labelAng) * labelR,
-          color,
-          subject: subj,
-          label: this.subjectNames[subj] || subj
-        });
-
-        // Sort by grade so inner -> outer smoothly maps 小学 -> 初中 -> 高中
-        const sorted = [...list].sort((a, b) => a.grade - b.grade || (a.domain || '').localeCompare(b.domain || ''));
-        const domains = [...new Set(sorted.map(t => t.domain || '综合'))];
-        const domIndexMap = new Map(domains.map((d, i) => [d, i]));
-
-        sorted.forEach(t => {
-          const g = t.grade || 1;
-          let rBase;
-          if (g <= 6) {
-            rBase = 52 + ((g - 1) / 5.4) * 140; // inside 小学 ring (205)
-          } else if (g <= 9) {
-            rBase = 222 + ((g - 7) / 2.55) * 142; // inside 初中 ring (380)
-          } else {
-            rBase = 398 + (Math.min(6, g - 10) / 6.1) * 148; // inside 高中 ring (560)
+          const color = SUBJECT_COLORS[subject] || '#63B4FF';
+          if (band === HIGH_SCHOOL_BAND) {
+            const azimuth = center + spiral(band.outer - 23);
+            const labelRadius = band.outer + 28;
+            this.armLabels.push({
+              bx: Math.cos(azimuth) * labelRadius,
+              by: Math.sin(azimuth) * labelRadius,
+              color,
+              subject,
+              label: HIGH_SCHOOL_LABELS.get(subject) || this.subjectNames[subject] || subject
+            });
           }
 
-          const domIdx = domIndexMap.get(t.domain || '综合') || 0;
-          const domFrac = domains.length <= 1 ? 0.5 : (domIdx + 0.5) / domains.length;
+          const colorPhase = index * 2.37;
+          for (const topic of group) {
+            const grade = Math.min(band.count - 1, topic.grade - band.first);
+            const sample = hashStr(topic.id + ':radius');
+            const fraction = (grade + sample) / band.count;
+            const across = hashStr(topic.id + ':angle') * 2 - 1;
+            const seam = 0.045 + 0.032 * Math.sin(colorPhase + fraction * 5);
+            const curve = Math.sin(fraction * 5.4 + colorPhase) * span * 0.11;
+            const radialScallop = (Math.sin(center * 3.0 + across * 1.4) * 12
+              + Math.cos(across * 3.4 + colorPhase) * 7);
+            const radius = band.inner + (band.outer - band.inner) * fraction
+              + radialScallop * smoothstep(0.35, 1, fraction);
+            const azimuth = center + spiral(radius) + curve + across * span * (0.5 - seam);
+            const bx = Math.cos(azimuth) * radius;
+            const by = Math.sin(azimuth) * radius;
+            const thickness = 78 * Math.exp(-radius / 340) + 16;
+            const bz = (hashStr(topic.id + ':depth') - 0.5) * thickness * 2;
+            const cloud = 0.55 + 0.45 * Math.sin(fraction * 10 + across * 3.3 + colorPhase);
+            const fade = 1 - 0.37 * smoothstep(0.78, 1.05, fraction);
+            const luminosity = hashStr(topic.id + ':luminosity');
+            const light = band.light * fade * (0.46 + 0.54 * cloud);
 
-          // Tighter organic scatter so the spiral arms look dense, luminous and cohesive
-          const u1 = hashStr(t.id + 'a1') + hashStr(t.id + 'a2') - 1;
-          const u2 = hashStr(t.id + 'r1') + hashStr(t.id + 'r2') - 1;
-          const r = Math.max(44, rBase + u2 * 22);
-          const localAng = startAng + span * (0.16 + 0.68 * domFrac) + u1 * (span * 0.28);
-          const ang = localAng + r * SPIRAL_TWIST;
-
-          const bx = Math.cos(ang) * r;
-          const by = Math.sin(ang) * r;
-          const thickness = 78 * Math.exp(-r / 340) + 16;
-          const bz = (hashStr(t.id + 'z') - 0.5) * thickness * 2;
-
-          const node = {
-            id: t.id,
-            topic: t,
-            bx, by, bz, // base coordinates before galaxy rotation
-            x: bx, y: by, z: bz,
-            r: 1.6,
-            color,
-            inDeg: 0,
-            outDeg: 0
-          };
-          this.nodes.push(node);
-          this.nodeMap.set(t.id, node);
+            const node = {
+              id: topic.id, topic, bx, by, bz, x: bx, y: by, z: bz, r: 1.6,
+              galacticRadius: radius, spread: 12 + 21 * Math.abs(across) + 13 * cloud,
+              band, color, light, luminosity, inDeg: 0, outDeg: 0
+            };
+            this.nodes.push(node);
+            this.nodeMap.set(topic.id, node);
+          }
         });
-      });
+      }
 
       // Prerequisite edges
       for (const e of allDeps) {
@@ -227,8 +254,118 @@
         n.r = Math.min(3.4, 1.25 + Math.sqrt(deg) * 0.42);
       }
 
+      this._paintGalaxy();
       this._applyRotation();
       this.fitView(true);
+      this.revealStartedAt = this.reducedMotion ? null : performance.now();
+    }
+
+    _paintGalaxy() {
+      const haze = makeLayer(620);
+      const mist = haze.getContext('2d');
+      mist.setTransform(0.5, 0, 0, 0.5, haze.width / 2, haze.height / 2);
+
+      const stamps = new Map();
+      for (const star of this.nodes) {
+        if (stamps.has(star.color)) continue;
+        const stamp = makeLayer(64);
+        const ctx = stamp.getContext('2d');
+        const glow = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+        glow.addColorStop(0, hexToRgba(star.color, 0.82));
+        glow.addColorStop(0.3, hexToRgba(star.color, 0.4));
+        glow.addColorStop(1, hexToRgba(star.color, 0));
+        ctx.fillStyle = glow;
+        ctx.fillRect(0, 0, 64, 64);
+        stamps.set(star.color, stamp);
+      }
+
+      for (const star of this.nodes) {
+        const size = 38 + star.spread;
+        mist.globalAlpha = 0.028 * star.light;
+        mist.drawImage(stamps.get(star.color), star.bx - size / 2, star.by - size / 2, size, size);
+      }
+
+      const layer = makeLayer(FIELD_SIZE * 2);
+      const paint = layer.getContext('2d');
+      paint.drawImage(haze, 0, 0, layer.width, layer.height);
+      paint.setTransform(2, 0, 0, 2, layer.width / 2, layer.height / 2);
+
+      for (const star of this.nodes) {
+        const { band, galacticRadius, bx, by } = star;
+        const radialX = bx / galacticRadius;
+        const radialY = by / galacticRadius;
+        const speckCount = 8 + Math.floor(star.luminosity * 5);
+        paint.fillStyle = star.color;
+
+        for (let i = 0; i < speckCount; i++) {
+          const angle = hashStr(star.id + ':angle:' + i) * TAU;
+          const scatter = Math.sqrt(hashStr(star.id + ':scatter:' + i));
+          const along = Math.cos(angle) * scatter * star.spread;
+          const across = Math.sin(angle) * scatter * star.spread * 0.63;
+          const sampleRadius = galacticRadius + across;
+          const margin = smoothstep(band.inner - 4, band.inner + 13, sampleRadius)
+            * (1 - smoothstep(band.outer - 13, band.outer + 15, sampleRadius));
+          const light = hashStr(star.id + ':spark:' + i);
+          const size = 0.42 + 1.16 * light * light;
+          const x = bx + across * radialX - along * radialY;
+          const y = by + across * radialY + along * radialX;
+          paint.globalAlpha = margin * star.light * (0.25 + 0.67 * light * light);
+          paint.fillRect(x - size / 2, y - size / 2, size, size);
+        }
+      }
+
+      for (const star of this.nodes) {
+        const { bx, by, luminosity, light } = star;
+        const radius = 0.65 + Math.min(star.r, 3) * luminosity * 0.53;
+        paint.globalAlpha = Math.min(1, 0.34 + 0.44 * light + 0.2 * luminosity);
+        paint.fillStyle = star.color;
+        paint.beginPath();
+        paint.arc(bx, by, radius, 0, TAU);
+        paint.fill();
+
+        if (luminosity > 0.996) {
+          const size = 12.4 + 6.6 * light;
+          paint.globalAlpha = 0.57;
+          paint.drawImage(stamps.get(star.color), bx - size / 2, by - size / 2, size, size);
+          paint.fillStyle = '#fff8e8';
+          paint.fillRect(bx - size * 0.26, by - 0.34, size * 0.52, 0.68);
+          paint.fillRect(bx - 0.34, by - size * 0.20, 0.68, size * 0.40);
+          paint.globalAlpha = 0.9;
+          paint.fillRect(bx - 0.67, by - 0.67, 1.34, 1.34);
+        }
+      }
+      this.galaxyLayer = layer;
+    }
+
+    _drawGalaxy(ctx, reveal, opacity) {
+      if (!this.galaxyLayer || opacity <= 0) return;
+      let layer = this.galaxyLayer;
+      if (reveal < 1) {
+        this.revealLayer ??= makeLayer(FIELD_SIZE);
+        const mask = this.revealLayer.getContext('2d');
+        mask.clearRect(0, 0, FIELD_SIZE, FIELD_SIZE);
+        mask.drawImage(layer, 0, 0, FIELD_SIZE, FIELD_SIZE);
+
+        const center = FIELD_SIZE / 2;
+        const wave = 38 + 640 * Math.pow(reveal, 1.12);
+        const gradient = mask.createRadialGradient(center, center, Math.max(0, wave - 112), center, center, wave);
+        gradient.addColorStop(0, '#fff');
+        gradient.addColorStop(0.52, 'rgba(255,255,255,0.78)');
+        gradient.addColorStop(1, 'rgba(255,255,255,0)');
+        mask.globalCompositeOperation = 'destination-in';
+        mask.fillStyle = gradient;
+        mask.fillRect(0, 0, FIELD_SIZE, FIELD_SIZE);
+        mask.globalCompositeOperation = 'source-over';
+        layer = this.revealLayer;
+      } else if (this.revealLayer) {
+        this.revealLayer = null;
+      }
+
+      ctx.save();
+      ctx.rotate(this.rotAngle);
+      ctx.globalAlpha = opacity;
+      ctx.drawImage(layer, -FIELD_SIZE / 2, -FIELD_SIZE / 2, FIELD_SIZE, FIELD_SIZE);
+      ctx.restore();
     }
 
     _applyRotation() {
@@ -246,6 +383,7 @@
     }
 
     setFilter(filter, shouldFit = false) {
+      this.revealStartedAt = null;
       this.filter = {
         subject: filter.subject || 'all',
         grade: filter.grade || 'all',
@@ -267,6 +405,7 @@
     }
 
     setSelected(id, fly = false) {
+      this.revealStartedAt = null;
       this.selectedId = id;
       if (fly && id && this.nodeMap.has(id)) {
         this.flyTo(id);
@@ -303,6 +442,8 @@
     }
 
     fitView(immediate = false) {
+      this.revealStartedAt = null;
+      immediate ||= this.reducedMotion;
       if (this.mode === '3d') {
         const target = { yaw: 0.25, pitch: 0.5, dist: 1020 };
         if (immediate) {
@@ -316,8 +457,15 @@
 
       const w = this.canvas.clientWidth || 1200;
       const h = this.canvas.clientHeight || 720;
-      const zoom = Math.min(w, h) / 1320;
-      const next = { x: w / 2, y: h / 2, zoom: Math.max(0.38, Math.min(0.95, zoom)) };
+      const compact = w <= 700;
+      const top = compact ? document.getElementById('subject-pills').getBoundingClientRect().bottom + 16 : 64;
+      const bottom = compact ? document.querySelector('.zoom-bar').getBoundingClientRect().top - 14 : h - 36;
+      const diameter = Math.min(w - (compact ? 22 : 75), bottom - top);
+      const next = {
+        x: w / 2,
+        y: (top + bottom) / 2,
+        zoom: Math.max(0.11, Math.min(0.95, diameter / 1212))
+      };
       if (immediate) {
         this.cam = next;
         this.targetCam = null;
@@ -336,9 +484,10 @@
     }
 
     _zoomAt(sx, sy, factor) {
+      this.revealStartedAt = null;
       this.targetCam = null;
       const oldZoom = this.cam.zoom;
-      const newZoom = Math.min(5.0, Math.max(0.22, oldZoom * factor));
+      const newZoom = Math.min(5.0, Math.max(0.11, oldZoom * factor));
       const wx = (sx - this.cam.x) / oldZoom;
       const wy = (sy - this.cam.y) / oldZoom;
       this.cam.zoom = newZoom;
@@ -355,6 +504,7 @@
         }
         return best;
       }
+      if (this.revealStartedAt !== null) return null;
       const wx = (sx - this.cam.x) / this.cam.zoom;
       const wy = (sy - this.cam.y) / this.cam.zoom;
       const hitPad = 9 / this.cam.zoom;
@@ -389,6 +539,8 @@
 
     _bindEvents() {
       window.addEventListener('resize', () => this._resize());
+
+      this.canvas.addEventListener('pointerdown', () => { this.revealStartedAt = null; });
 
       this.canvas.addEventListener('mousedown', e => {
         this.isDragging = true;
@@ -477,42 +629,50 @@
     }
 
     _startLoop() {
+      let previousFrame;
       const render = (ts) => {
         const t = ts * 0.001;
+        const elapsed = Math.min(50, ts - (previousFrame ?? ts));
+        previousFrame = ts;
+        const reveal = this.revealStartedAt === null ? 1 : Math.max(0, Math.min(1, (ts - this.revealStartedAt) / REVEAL_MS));
+        if (reveal === 1) this.revealStartedAt = null;
         // Slow graceful rotation when enabled & no node is selected/dragged
         if (this.spinning && !this.isDragging && !this.selectedId && !this.hoveredId) {
           if (this.mode === '3d') {
-            this.cam3d.yaw += 0.0012;
+            this.cam3d.yaw += elapsed * 0.000072;
           } else {
-            this.rotAngle += 0.00038;
+            this.rotAngle += elapsed * (reveal < 1 ? 0.000047 : 0.000021);
             this._applyRotation();
           }
         }
         if (this.mode === '3d') this._draw3D(t);
-        else this._draw2D(t);
+        else this._draw2D(t, reveal);
         requestAnimationFrame(render);
       };
       requestAnimationFrame(render);
     }
 
-    _drawVoid(ctx, w, h, t) {
+    _drawVoid(ctx, w, h, t, reveal = 1) {
       ctx.fillStyle = '#05070D';
       ctx.fillRect(0, 0, w, h);
 
       // Subtle warm dark-space galactic center luminance
       const cx = this.mode === '3d' ? w / 2 : this.cam.x;
       const cy = this.mode === '3d' ? h / 2 : this.cam.y;
-      const glowR = this.mode === '3d' ? Math.min(w, h) * 0.45 : Math.max(220, 420 * this.cam.zoom);
+      const glowR = this.mode === '3d' ? Math.min(w, h) * 0.45 : Math.max(156, 590 * this.cam.zoom);
       const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, glowR);
-      grad.addColorStop(0, 'rgba(255, 231, 168, 0.065)');
-      grad.addColorStop(0.45, 'rgba(65, 85, 145, 0.04)');
-      grad.addColorStop(1, 'rgba(5, 7, 13, 0)');
+      grad.addColorStop(0, 'rgba(208, 167, 130, 0.12)');
+      grad.addColorStop(0.19, 'rgba(111, 100, 167, 0.07)');
+      grad.addColorStop(0.65, 'rgba(36, 54, 104, 0.037)');
+      grad.addColorStop(1, 'rgba(21, 27, 62, 0)');
       ctx.fillStyle = grad;
+      ctx.globalAlpha = 0.24 + 0.76 * smoothstep(0, 0.4, reveal);
       ctx.fillRect(0, 0, w, h);
+      ctx.globalAlpha = 1;
 
       // Faint background dust stars
       for (const s of this.bgStars) {
-        const a = 0.1 + 0.25 * (0.5 + 0.5 * Math.sin(t * s.speed + s.phase));
+        const a = this.reducedMotion ? 0.09 : 0.045 + 0.105 * (0.5 + 0.5 * Math.sin(t * s.speed + s.phase));
         ctx.fillStyle = `rgba(210, 222, 250, ${a.toFixed(2)})`;
         ctx.beginPath();
         ctx.arc(s.x * w, s.y * h, s.r, 0, Math.PI * 2);
@@ -520,31 +680,66 @@
       }
     }
 
-    _drawPillLabel(ctx, text, x, y, zoom) {
+    _drawStageGuide(ctx, band, alpha) {
+      const { zoom } = this.cam;
+      const angle = -0.92;
+      const radius = band.outer + 8;
       ctx.save();
-      const fs = Math.max(10, 11 / Math.sqrt(zoom));
-      ctx.font = `500 ${fs}px "Noto Sans SC", "PingFang SC", sans-serif`;
-      const tw = ctx.measureText(text).width;
-      const padX = 7 / Math.sqrt(zoom);
-      const padY = 3.5 / Math.sqrt(zoom);
-      const bw = tw + padX * 2;
-      const bh = fs + padY * 2;
-      ctx.fillStyle = 'rgba(14, 18, 30, 0.88)';
-      ctx.strokeStyle = 'rgba(140, 155, 190, 0.32)';
-      ctx.lineWidth = 1 / zoom;
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 0.7 / zoom;
+      ctx.strokeStyle = 'rgba(188, 203, 235, 0.15)';
       ctx.beginPath();
-      ctx.roundRect(x - bw / 2, y - bh / 2, bw, bh, 4 / Math.sqrt(zoom));
-      ctx.fill();
+      ctx.arc(0, 0, radius, angle - 0.24, angle - 0.075);
+      ctx.moveTo(Math.cos(angle + 0.075) * radius, Math.sin(angle + 0.075) * radius);
+      ctx.arc(0, 0, radius, angle + 0.075, angle + 0.23);
       ctx.stroke();
-      ctx.fillStyle = '#9aa6c2';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(text, x, y);
+
+      const x = Math.cos(angle) * radius;
+      const y = Math.sin(angle) * radius;
+      const overlapsSubject = this.armLabels.some(label =>
+        Math.abs(label.x - x) * zoom < 34 && Math.abs(label.y - y) * zoom < 15
+      );
+      if (!overlapsSubject) {
+        ctx.font = `400 ${9 / zoom}px "Noto Sans SC", "PingFang SC", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = 'rgba(184, 198, 220, 0.57)';
+        ctx.fillText(band.label, x, y);
+      }
+      ctx.restore();
+    }
+
+    _drawEdgePhoton(ctx, x1, y1, x2, y2, t, zoom, color) {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const distance = Math.hypot(dx, dy);
+      if (distance * zoom < 16) return;
+      const phase = (Math.abs(x1 * 0.011 + y2 * 0.017) % 1 + t * 0.48) % 1;
+      const progress = this.reducedMotion ? 0.64 : 0.12 + 0.76 * phase;
+      const head = 5 / zoom;
+
+      ctx.save();
+      ctx.translate(x1 + dx * progress, y1 + dy * progress);
+      ctx.rotate(Math.atan2(dy, dx));
+      ctx.globalAlpha *= this.reducedMotion ? 0.72 : 0.38 + 0.58 * Math.sin(Math.PI * phase);
+      ctx.strokeStyle = color;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 6;
+      ctx.lineWidth = 1.35 / zoom;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-2.4 * head, 0);
+      ctx.lineTo(head * 0.28, 0);
+      ctx.moveTo(-head * 0.55, -head * 0.65);
+      ctx.lineTo(head * 0.28, 0);
+      ctx.lineTo(-head * 0.55, head * 0.65);
+      ctx.stroke();
       ctx.restore();
     }
 
     /* ==================== 2D EDITORIAL GALAXY ==================== */
-    _draw2D(t) {
+    _draw2D(t, reveal) {
       const ctx = this.ctx;
       const w = this.canvas.clientWidth;
       const h = this.canvas.clientHeight;
@@ -568,57 +763,54 @@
       // Toggle body.zoomed so top-left .sub & .hint fade smoothly when zoomed in
       document.body.classList.toggle('zoomed', this.cam.zoom > 1.1 || !!this.selectedId);
 
-      this._drawVoid(ctx, w, h, t);
+      this._drawVoid(ctx, w, h, t, reveal);
 
       ctx.save();
       ctx.translate(this.cam.x, this.cam.y);
       ctx.scale(this.cam.zoom, this.cam.zoom);
 
-      // 1. Concentric dashed orbital rings (小学 / 初中 / 高中)
-      for (const orb of this.orbits) {
-        ctx.save();
-        ctx.strokeStyle = 'rgba(140, 155, 190, 0.14)';
-        ctx.lineWidth = 1 / this.cam.zoom;
-        ctx.setLineDash([4 / this.cam.zoom, 6 / this.cam.zoom]);
-        ctx.beginPath();
-        ctx.arc(0, 0, orb.r, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.restore();
-
-        const lx = Math.cos(orb.angle) * orb.r;
-        const ly = Math.sin(orb.angle) * orb.r;
-        this._drawPillLabel(ctx, orb.label, lx, ly, this.cam.zoom);
-      }
-
-      // 2. Perimeter Subject Labels
       const hasFilter = this._hasActiveFilter();
-      for (const lbl of this.armLabels) {
-        const activeArm = this.filter.subject === 'all' || this.filter.subject === lbl.subject;
-        ctx.save();
-        ctx.globalAlpha = this.selectedId ? 0.25 : (activeArm ? 0.92 : 0.18);
-        ctx.fillStyle = lbl.color;
-        ctx.font = `600 ${Math.max(12, 14 / Math.sqrt(this.cam.zoom))}px "Noto Sans SC", "PingFang SC", sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(lbl.label, lbl.x, lbl.y);
-        ctx.restore();
+      const overview = !this.selectedId && !hasFilter;
+      const fieldOpacity = overview ? 1 - smoothstep(0.73, 1.04, this.cam.zoom) : 0;
+      this._drawGalaxy(ctx, reveal, fieldOpacity);
+
+      const labelAlpha = smoothstep(0.59, 0.98, reveal);
+      if (labelAlpha > 0 && !this.selectedId) {
+        for (const band of BANDS) {
+          this._drawStageGuide(ctx, band, labelAlpha);
+        }
+        for (const lbl of this.armLabels) {
+          const active = this.filter.subject === 'all' || this.filter.subject === lbl.subject;
+          ctx.save();
+          ctx.globalAlpha = labelAlpha * (active ? 0.8 : 0.24);
+          ctx.fillStyle = lbl.color;
+          ctx.font = `550 ${(w <= 700 ? 10 : 12) / this.cam.zoom}px "Noto Sans SC", "PingFang SC", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(lbl.label, lbl.x, lbl.y);
+          ctx.restore();
+        }
       }
 
       const selId = this.selectedId;
       const { preSet, leadSet } = this._getNeighborInfo(selId);
 
-      // 3. Edges (panoramic fine filaments + sharp highlighted selection edges)
-      for (const e of this.edges) {
+      // Fine local filaments appear behind the stars during the end of the reveal.
+      const edgeAlpha = smoothstep(0.74, 1, reveal);
+      const panorama = fieldOpacity > 0.5;
+      const wave = 38 + 640 * Math.pow(reveal, 1.12);
+      for (const e of edgeAlpha > 0 ? this.edges : []) {
+        if (reveal < 1 && Math.max(e.src.galacticRadius, e.dst.galacticRadius) > wave - 75) continue;
         const isPre = selId && e.dst.id === selId;
         const isLead = selId && e.src.id === selId;
         const bothDiag = this.statusMap.has(e.src.id) && this.statusMap.has(e.dst.id);
 
         if (selId && !isPre && !isLead && !bothDiag) continue;
         if (!selId && hasFilter && (!this._matchesFilter(e.src) || !this._matchesFilter(e.dst))) continue;
-        if (!selId && !hasFilter && e.strength === 'soft' && this.cam.zoom < 0.9) continue;
+        if (panorama && !bothDiag && (e.cross || e.strength === 'soft' || Math.abs(e.src.galacticRadius - e.dst.galacticRadius) > 95)) continue;
 
         ctx.save();
+        ctx.globalAlpha = edgeAlpha;
         if (bothDiag) {
           ctx.strokeStyle = 'rgba(255, 231, 168, 0.85)';
           ctx.lineWidth = 1.6 / Math.sqrt(this.cam.zoom);
@@ -629,13 +821,17 @@
           ctx.strokeStyle = 'rgba(127, 224, 168, 0.85)'; // mint 导向
           ctx.lineWidth = 1.5 / Math.sqrt(this.cam.zoom);
         } else {
-          ctx.strokeStyle = hexToRgba(e.dst.color, hasFilter ? 0.16 : 0.08);
+          ctx.strokeStyle = hexToRgba(e.dst.color, hasFilter ? 0.16 : panorama ? 0.028 : 0.08);
           ctx.lineWidth = 0.7 / Math.sqrt(this.cam.zoom);
         }
         ctx.beginPath();
         ctx.moveTo(e.src.x, e.src.y);
         ctx.lineTo(e.dst.x, e.dst.y);
         ctx.stroke();
+        if (isPre || isLead) {
+          this._drawEdgePhoton(ctx, e.src.x, e.src.y, e.dst.x, e.dst.y, t, this.cam.zoom,
+            isPre ? '#d8e0ff' : '#c8ffeb');
+        }
         ctx.restore();
       }
 
@@ -647,9 +843,12 @@
         const isHov = n.id === this.hoveredId;
         const isNeighbor = preSet.has(n.id) || leadSet.has(n.id);
         const st = this.statusMap.get(n.id);
+        if (fieldOpacity === 1 && !isHov && !st) continue;
         const match = this._matchesFilter(n);
 
-        let alpha = 1;
+        const appeared = reveal === 1 ? 1 : 1 - smoothstep(wave - 112, wave, n.galacticRadius);
+        if (appeared === 0) continue;
+        let alpha = isHov || st ? 1 : appeared * (1 - fieldOpacity);
         if (selId && !isSel && !isNeighbor && !st) alpha = 0.13;
         else if (!selId && hasFilter && !match && !st) alpha = 0.12;
 
@@ -693,7 +892,6 @@
           ctx.fill();
         } else {
           const col = st === 'mastered' ? '#7FE0A8' : st === 'weak' ? '#FF6F6F' : n.color;
-          // Fine glowing star dot
           if (alpha > 0.3 && (n.r > 2.2 || isHov || st)) {
             const gr = ctx.createRadialGradient(n.x, n.y, 0, n.x, n.y, n.r * 3.2);
             gr.addColorStop(0, hexToRgba(col, 0.65));
@@ -795,7 +993,7 @@
       for (const e of this.edges) {
         const isPre = selId && e.dst.id === selId;
         const isLead = selId && e.src.id === selId;
-        if (!isPre && !isLead && !e.cross) continue;
+        if (!isPre && !isLead && (selId || !e.cross)) continue;
         const p1 = projMap.get(e.src.id);
         const p2 = projMap.get(e.dst.id);
         if (!p1 || !p2) continue;
@@ -805,6 +1003,9 @@
         ctx.moveTo(p1.sx, p1.sy);
         ctx.lineTo(p2.sx, p2.sy);
         ctx.stroke();
+        if (isPre || isLead) {
+          this._drawEdgePhoton(ctx, p1.sx, p1.sy, p2.sx, p2.sy, t, 1, isPre ? '#d8e0ff' : '#c8ffeb');
+        }
       }
 
       for (const p of this.projected) {
@@ -831,7 +1032,7 @@
         ctx.restore();
       }
 
-      for (const lbl of this.armLabels) {
+      for (const lbl of selId ? [] : this.armLabels) {
         const p = project(lbl.bx, lbl.by, 0);
         if (!p) continue;
         ctx.save();

@@ -4,11 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>知识星图 · K12 开源智能诊断与溯源宇宙</title>
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=20261204-diagnosis-report" />
 </head>
 <body>
   <!-- Full-Bleed Cosmic StarMap Canvas -->
-  <canvas id="star-canvas"></canvas>
+  <canvas id="star-canvas" role="img" aria-label="K12 知识星图，按小学、初中、高中从内向外展开"></canvas>
+  <p id="map-loading" class="map-loading" role="status">正在加载星图…</p>
 
   <!-- Hover Tooltip -->
   <div id="star-tooltip" class="tip hidden"></div>
@@ -17,15 +18,17 @@
   <header class="hud-tl" id="hud-tl">
     <h1 id="brand-home" title="回到全景">知识星图</h1>
     <p class="sub" id="hud-sub">
-      每颗星是一个知识点，11 个科目共 <strong id="total-stars-num">4,234</strong> 颗。从中心往外依次是<strong>小学 → 初中 → 高中</strong>，越往外年级越高；每个科目占一条旋臂，连线是知识点之间的先后关系。
+      知识从来不是孤星。<br />
+      每一点微光，都与别处的星光相连。
     </p>
+    <p class="map-count"><strong id="total-stars-num">4,234</strong> 个知识点 · 11 个学科</p>
     <div class="legend" id="subject-pills"></div>
-    <p class="hint" id="hud-hint">滚轮或双指缩放，拖动平移，放大后能看到名字。点击星星查看详情。</p>
+    <p class="hint" id="hud-hint">滚轮或双指缩放，拖动平移。</p>
   </header>
 
-  <!-- Top-Center Frosted Search Pill -->
+  <!-- Knowledge search -->
   <div class="search-wrap">
-    <input id="global-search" type="text" autocomplete="off" placeholder="搜索知识点，飞过去看看" />
+    <input id="global-search" type="text" autocomplete="off" aria-label="搜索知识点" placeholder="搜索知识点，飞过去看看" />
     <div id="search-dropdown" class="sres hidden"></div>
   </div>
 
@@ -76,6 +79,7 @@
         <select id="book-subject-select"></select>
         <select id="book-grade-select"><option value="all">全部年级 / 册次</option></select>
         <select id="book-domain-select"><option value="all">全部知识板块</option></select>
+        <button type="button" id="book-download" class="mini-btn mini-btn-accent hidden">下载知识点（HTML）</button>
         <div class="book-stats" id="book-stats"></div>
       </div>
       <div class="modal-body" id="book-chapters"></div>
@@ -90,7 +94,7 @@
           <span class="modal-icon">🔭</span>
           <div>
             <h2>错题拍照诊断 · 先修图谱溯源引擎</h2>
-            <p class="muted">上传错题 → AI 识别考查知识点 → 沿先修星链逐层考测 → 锁定卡点并匹配补漏方案</p>
+            <p class="muted">上传错题 → AI 识别考查知识点 → 沿先修星链逐层考测 → 生成诊断报告与复核建议</p>
           </div>
         </div>
         <button id="close-diagnose" class="btn-close">✕</button>
@@ -103,7 +107,7 @@
         <div class="step-line"></div>
         <div class="step" data-step="3"><span class="step-num">3</span><span>前置溯源考测</span></div>
         <div class="step-line"></div>
-        <div class="step" data-step="4"><span class="step-num">4</span><span>卡点与补漏方案</span></div>
+        <div class="step" data-step="4"><span class="step-num">4</span><span>诊断报告</span></div>
       </div>
 
       <div class="modal-body" id="diag-body"></div>
@@ -118,7 +122,7 @@
           <span class="modal-icon">⚙️</span>
           <div>
             <h2>AI 视觉大模型配置</h2>
-            <p class="muted">支持任意 OpenAI 兼容多模态接口（仅保存在本地浏览器）</p>
+            <p class="muted">可选填你自己的 OpenAI 兼容视觉模型，配置保存在本地浏览器</p>
           </div>
         </div>
         <button id="close-settings" class="btn-close">✕</button>
@@ -137,7 +141,7 @@
           <input id="cfg-model" type="text" placeholder="例如 gpt-4o-mini / qwen-vl-plus / glm-4v-flash" />
         </div>
         <div class="settings-tip">
-          💡 不填 API Key 也可以直接体验！系统内置了 3 个典型错题演示案例及手动选题模式，完整跑通溯源考测与补漏闭环。
+          填写你自己的 API Key 即可启用图片识别。也可以使用内置示例或手动选题。
         </div>
         <div class="modal-footer-actions">
           <button id="clear-settings" class="btn-ghost">清空配置</button>
@@ -147,8 +151,10 @@
     </div>
   </div>
 
-  <script src="./starmap.js"></script>
-  <script src="./diagnose.js"></script>
-  <script src="./app.js"></script>
+  <main id="relations-page" class="relations-page hidden"></main>
+
+  <script src="./starmap.js?v=20261204-relations"></script>
+  <script src="./diagnose.js?v=20261204-diagnosis-report"></script>
+  <script src="./app.js?v=20261204-diagnosis-report"></script>
 </body>
 </html>

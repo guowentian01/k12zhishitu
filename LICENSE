@@ -1,0 +1,38 @@
+# 许可协议 / License
+
+本项目采用**代码与数据分离授权**：
+
+## 1. 前端源码与星图引擎（MIT License）
+
+本仓库中的原创代码文件（`index.html`、`styles.css`、`starmap.js`、`app.js`、`diagnose.js`、`server.js`）采用 **MIT License** 开源：
+
+Copyright (c) 2026 K12 Knowledge StarMap Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+## 2. K12 知识点图谱与题库数据（CC BY-NC 4.0）
+
+`data/` 目录下的知识点（`topics.json`）、先修关系（`dependencies.json`）与配套题库（`questions/*.json`）来源于开源项目：
+
+- **项目**：[xiaoyang111222/cn-math-taxonomy](https://github.com/xiaoyang111222/cn-math-taxonomy)
+- **协议**：[知识共享 署名-非商业性使用 4.0 国际许可协议（CC BY-NC 4.0）](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans)
+
+使用本仓库包含的数据集时，必须遵守 **CC BY-NC 4.0** 条款：**保留原作者署名，且仅限非商业用途**。如需商业使用数据集，请联系原作者获取商用授权。

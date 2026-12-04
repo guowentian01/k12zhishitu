@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>知识星图 · K12 开源智能诊断与溯源宇宙</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Full-Bleed Cosmic StarMap Canvas -->
+  <canvas id="star-canvas"></canvas>
+
+  <!-- Hover Tooltip -->
+  <div id="star-tooltip" class="tip hidden"></div>
+
+  <!-- Top-Left Editorial HUD (floats directly over space) -->
+  <header class="hud-tl" id="hud-tl">
+    <h1 id="brand-home" title="回到全景">知识星图</h1>
+    <p class="sub" id="hud-sub">
+      每颗星是一个知识点，11 个科目共 <strong id="total-stars-num">4,234</strong> 颗。从中心往外依次是<strong>小学 → 初中 → 高中</strong>，越往外年级越高；每个科目占一条旋臂，连线是知识点之间的先后关系。
+    </p>
+    <div class="legend" id="subject-pills"></div>
+    <p class="hint" id="hud-hint">滚轮或双指缩放，拖动平移，放大后能看到名字。点击星星查看详情。</p>
+  </header>
+
+  <!-- Top-Center Frosted Search Pill -->
+  <div class="search-wrap">
+    <input id="global-search" type="text" autocomplete="off" placeholder="搜索知识点，飞过去看看" />
+    <div id="search-dropdown" class="sres hidden"></div>
+  </div>
+
+  <!-- Top-Right Compact Floating Action Pills -->
+  <div class="hud-tr" id="hud-tr">
+    <button id="open-book-btn" class="hud-pill" title="按年级与科目查看全书章节知识点">📚 全书目录</button>
+    <button id="open-diagnose-btn" class="hud-pill hud-pill-gold" title="上传错题图片，AI 识别并沿先修星链溯源">📷 错题诊断</button>
+    <button id="open-settings-btn" class="hud-pill hud-pill-icon" title="配置 AI 视觉大模型">⚙️</button>
+  </div>
+
+  <!-- Bottom-Left Minimalist Controls -->
+  <div class="zoom-bar">
+    <button id="zoom-in" title="放大">＋</button>
+    <button id="zoom-out" title="缩小">－</button>
+    <button id="zoom-fit" title="重置全景">全景</button>
+    <button id="toggle-spin" aria-pressed="true" title="开关星系缓慢旋转">暂停旋转</button>
+    <button id="toggle-3d" aria-pressed="false" title="切换 2D 旋臂 / 3D 星空">3D 星空</button>
+  </div>
+
+  <!-- Bottom-Right Attribution (auto-hides when detail panel opens) -->
+  <div class="credit" id="credit-bar">
+    数据源自 <a href="https://github.com/xiaoyang111222/cn-math-taxonomy" target="_blank" rel="noopener">cn-math-taxonomy</a>（CC BY-NC 4.0 · 免费开源）
+  </div>
+
+  <!-- Right Floating Frosted Detail Panel -->
+  <aside id="detail-drawer" class="panel hidden">
+    <div class="panel-top">
+      <div class="panel-subj" id="drawer-badges"></div>
+      <button id="close-drawer" class="btn-close" title="关闭">✕</button>
+    </div>
+    <div class="panel-scroll" id="drawer-body"></div>
+  </aside>
+
+  <!-- Overlay: Full-Book Grade × Subject Chapter Catalog -->
+  <div id="book-modal" class="modal-backdrop hidden">
+    <div class="modal-shell modal-wide">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <span class="modal-icon">📚</span>
+          <div>
+            <h2 id="book-title">全书知识点目录</h2>
+            <p id="book-subtitle" class="muted">选择科目与年级查看整册知识点，点击即可飞跃至星图或发起溯源考测</p>
+          </div>
+        </div>
+        <button id="close-book" class="btn-close">✕</button>
+      </div>
+      <div class="book-toolbar">
+        <select id="book-subject-select"></select>
+        <select id="book-grade-select"><option value="all">全部年级 / 册次</option></select>
+        <select id="book-domain-select"><option value="all">全部知识板块</option></select>
+        <div class="book-stats" id="book-stats"></div>
+      </div>
+      <div class="modal-body" id="book-chapters"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Photo Diagnosis & Adaptive Traceback Workspace -->
+  <div id="diagnose-modal" class="modal-backdrop hidden">
+    <div class="modal-shell">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <span class="modal-icon">🔭</span>
+          <div>
+            <h2>错题拍照诊断 · 先修图谱溯源引擎</h2>
+            <p class="muted">上传错题 → AI 识别考查知识点 → 沿先修星链逐层考测 → 锁定卡点并匹配补漏方案</p>
+          </div>
+        </div>
+        <button id="close-diagnose" class="btn-close">✕</button>
+      </div>
+
+      <div class="stepper" id="diag-stepper">
+        <div class="step active" data-step="1"><span class="step-num">1</span><span>上传错题图片</span></div>
+        <div class="step-line"></div>
+        <div class="step" data-step="2"><span class="step-num">2</span><span>AI 识别知识点</span></div>
+        <div class="step-line"></div>
+        <div class="step" data-step="3"><span class="step-num">3</span><span>前置溯源考测</span></div>
+        <div class="step-line"></div>
+        <div class="step" data-step="4"><span class="step-num">4</span><span>卡点与补漏方案</span></div>
+      </div>
+
+      <div class="modal-body" id="diag-body"></div>
+    </div>
+  </div>
+
+  <!-- Modal: AI Settings -->
+  <div id="settings-modal" class="modal-backdrop hidden">
+    <div class="modal-shell modal-sm">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <span class="modal-icon">⚙️</span>
+          <div>
+            <h2>AI 视觉大模型配置</h2>
+            <p class="muted">支持任意 OpenAI 兼容多模态接口（仅保存在本地浏览器）</p>
+          </div>
+        </div>
+        <button id="close-settings" class="btn-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label>API Base URL</label>
+          <input id="cfg-api-base" type="text" placeholder="例如 https://api.openai.com/v1 或通义千问/智谱兼容地址" />
+        </div>
+        <div class="form-group">
+          <label>API Key</label>
+          <input id="cfg-api-key" type="password" placeholder="sk-..." />
+        </div>
+        <div class="form-group">
+          <label>视觉模型名称（Model）</label>
+          <input id="cfg-model" type="text" placeholder="例如 gpt-4o-mini / qwen-vl-plus / glm-4v-flash" />
+        </div>
+        <div class="settings-tip">
+          💡 不填 API Key 也可以直接体验！系统内置了 3 个典型错题演示案例及手动选题模式，完整跑通溯源考测与补漏闭环。
+        </div>
+        <div class="modal-footer-actions">
+          <button id="clear-settings" class="btn-ghost">清空配置</button>
+          <button id="save-settings" class="btn-primary">保存配置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./starmap.js"></script>
+  <script src="./diagnose.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

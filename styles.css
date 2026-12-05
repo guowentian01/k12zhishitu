@@ -662,7 +662,7 @@ body.panel-open .credit { opacity: 0; pointer-events: none; }
 }
 
 /* Diagnose Stepper, Upload & Quiz */
-#diagnose-modal { grid-template-columns: minmax(0, 1fr); }
+#diagnose-modal, #settings-modal { grid-template-columns: minmax(0, 1fr); }
 #diag-body input { min-width: 0; }
 @media (max-width: 520px) {
   #diagnose-modal { padding: 10px; }

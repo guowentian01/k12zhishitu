@@ -1,6 +1,8 @@
 (function (global) {
   'use strict';
 
+  const STEM_SUBJECTS = new Set(['math', 'physics', 'chemistry', 'biology', 'science', 'geography']);
+
   const DEMO_CASES = [
     {
       id: 'demo-math',

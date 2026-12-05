@@ -140,6 +140,10 @@ footer { margin-top: 24px; }
       });
     }
 
+    refreshAIConfig() {
+      if (this.step === 1 && !this.modalEl.classList.contains('hidden')) this.renderStep1();
+    }
+
     /* ================= STEP 1: UPLOAD ================= */
     renderStep1() {
       this._updateStepper(1);
@@ -186,14 +190,14 @@ footer { margin-top: 24px; }
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px;flex-wrap:wrap;">
           <div style="font-size:12px;color:var(--muted);">
             ${hasKey
-              ? `✅ 已配置多模态模型：<strong>${esc(aiCfg.model || 'gpt-4o-mini')}</strong>`
-              : '可以手动选择知识点，或在设置里接入视觉模型。'
+              ? `✅ 正在使用你在当前浏览器保存的模型：<strong>${esc(aiCfg.model || 'gpt-4o-mini')}</strong>`
+              : 'AI 识图需配置你自己的 API Key。手动选题和内置示例可以直接使用。'
             }
           </div>
-          <div style="display:flex;gap:8px;">
-            ${this.imageDataUrl ? `
-              <button id="run-ai-btn" class="btn-primary">${hasKey ? 'AI 识别错题知识点' : '手动选择知识点'}</button>
-            ` : ''}
+          <div class="diagnosis-upload-actions">
+            <button type="button" data-ai-settings class="${hasKey ? 'btn-ghost' : 'btn-primary'}">${hasKey ? '管理我的 API 配置' : '配置自己的 API Key'}</button>
+            <button type="button" id="manual-diagnosis-btn" class="btn-ghost">手动选择知识点</button>
+            ${hasKey && this.imageDataUrl ? '<button type="button" id="run-ai-btn" class="btn-primary">AI 识别错题知识点</button>' : ''}
           </div>
         </div>
 
@@ -232,10 +236,8 @@ footer { margin-top: 24px; }
       document.getElementById('diag-subj-hint').addEventListener('change', e => { this.subjectHint = e.target.value; });
       document.getElementById('diag-grade-hint').addEventListener('change', e => { this.gradeHint = e.target.value; });
 
-      const runBtn = document.getElementById('run-ai-btn');
-      if (runBtn) {
-        runBtn.addEventListener('click', () => this._runAIVision());
-      }
+      this.bodyEl.querySelector('#run-ai-btn')?.addEventListener('click', () => this._runAIVision());
+      this.bodyEl.querySelector('#manual-diagnosis-btn').addEventListener('click', () => this.pickTopicManually());
 
       this.bodyEl.querySelectorAll('[data-demo]').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -284,21 +286,20 @@ footer { margin-top: 24px; }
       this.renderStep1();
     }
 
+    pickTopicManually() {
+      this.imageRead = null;
+      this.imageDataUrl = null;
+      this.aiResult = {
+        sourceLabel: '手动选择知识点',
+        problemSummary: '搜索要考测的知识点，即可开始前置溯源诊断。',
+        matches: []
+      };
+      this.renderStep2();
+    }
+
     async _runAIVision() {
       const aiCfg = this.ctx.getAIConfig();
-      if (!this.imageDataUrl) return;
-      if (!aiCfg?.apiKey) {
-        // Fallback: let user pick matched topic manually right in Step 2!
-        const fallbackTopic = this._pickFallbackTopic();
-        this.aiResult = {
-          problemSummary: '已接收错题图片（未配置视觉大模型 API Key，已为你开启手动确认知识点模式）',
-          errorAnalysis: '你可以在下方搜索并选择这道错题对应的知识点，随后立刻启动先修图谱溯源考测；或在右上角 ⚙️ 填入 API Key 开启自动识图。',
-          matches: fallbackTopic ? [{ id: fallbackTopic.id, confidence: 0.85, reason: '默认推荐起始知识点（可在下方自由更换）' }] : []
-        };
-        this.imageDataUrl = null;
-        this.renderStep2();
-        return;
-      }
+      if (!aiCfg?.apiKey || !this.imageDataUrl) return;
 
       const controller = new AbortController();
       this.visionRequest = controller;
@@ -443,12 +444,12 @@ footer { margin-top: 24px; }
           ` : ''}
           <div>
             <div style="background:var(--surface);border:1px solid var(--border-strong);border-radius:12px;padding:14px 16px;margin-bottom:14px;">
-              <div style="font-size:12px;color:var(--cyan);font-weight:700;margin-bottom:4px;">🔍 AI 错题分析</div>
+              <div style="font-size:12px;color:var(--cyan);font-weight:700;margin-bottom:4px;">${esc(r.sourceLabel || '🔍 AI 错题分析')}</div>
               <div style="font-weight:600;margin-bottom:6px;">${esc(r.problemSummary)}</div>
               <div class="muted" style="font-size:13px;">${esc(r.errorAnalysis)}</div>
             </div>
 
-            <div style="font-size:13px;font-weight:700;margin-bottom:8px;">匹配到的目标知识点（点击即可开始沿先修星链溯源考测）</div>
+            ${r.matches.length ? '<div style="font-size:13px;font-weight:700;margin-bottom:8px;">匹配到的目标知识点（点击即可开始沿先修星链溯源考测）</div>' : ''}
             <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px;">
               ${r.matches.map((m, idx) => {
                 const t = this.ctx.topicMap.get(m.id);
@@ -472,7 +473,7 @@ footer { margin-top: 24px; }
             </div>
 
             <div style="padding-top:12px;border-top:1px solid var(--border);">
-              <div class="muted" style="font-size:12px;margin-bottom:6px;">或者手动搜索更换要诊断的知识点：</div>
+              <div class="muted" style="font-size:12px;margin-bottom:6px;">搜索要诊断的知识点</div>
               <div style="display:flex;gap:8px;">
                 <input id="manual-topic-search" type="text" placeholder="输入知识点名称（如：二次函数、勾股定理、现在完成时）..." style="flex:1;padding:8px 12px;border-radius:8px;border:1px solid var(--border-strong);background:rgba(6,9,19,0.75);color:var(--text);" />
               </div>

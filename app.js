@@ -760,7 +760,8 @@
     const keyInput = document.getElementById('cfg-api-key');
     const modelInput = document.getElementById('cfg-model');
 
-    document.getElementById('open-settings-btn').addEventListener('click', () => {
+    document.addEventListener('click', event => {
+      if (!event.target.closest('[data-ai-settings]')) return;
       const cfg = getAIConfig();
       baseInput.value = cfg.apiBase || 'https://api.openai.com/v1';
       keyInput.value = cfg.apiKey || '';
@@ -775,10 +776,12 @@
         model: modelInput.value.trim()
       });
       modal.classList.add('hidden');
+      diagnoseFlow.refreshAIConfig();
     });
     document.getElementById('clear-settings').addEventListener('click', () => {
       localStorage.removeItem(AI_CFG_KEY);
       baseInput.value = ''; keyInput.value = ''; modelInput.value = '';
+      diagnoseFlow.refreshAIConfig();
     });
   }
 

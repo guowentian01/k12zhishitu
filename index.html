@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>知识星图 · K12 开源智能诊断与溯源宇宙</title>
-  <link rel="stylesheet" href="./styles.css?v=20261205-diagnosis-upload" />
+  <link rel="stylesheet" href="./styles.css?v=20261205-own-vision-key" />
 </head>
 <body>
   <!-- Full-Bleed Cosmic StarMap Canvas -->
@@ -36,7 +36,7 @@
   <div class="hud-tr" id="hud-tr">
     <button id="open-book-btn" class="hud-pill" title="按年级与科目查看全书章节知识点">📚 全书目录</button>
     <button id="open-diagnose-btn" class="hud-pill hud-pill-gold" title="上传错题图片，AI 识别并沿先修星链溯源">📷 错题诊断</button>
-    <button id="open-settings-btn" class="hud-pill hud-pill-icon" title="配置 AI 视觉大模型">⚙️</button>
+    <button id="open-settings-btn" data-ai-settings class="hud-pill hud-pill-icon" title="配置 AI 视觉大模型">⚙️</button>
   </div>
 
   <!-- Bottom-Left Minimalist Controls -->
@@ -122,26 +122,26 @@
           <span class="modal-icon">⚙️</span>
           <div>
             <h2>AI 视觉大模型配置</h2>
-            <p class="muted">可选填你自己的 OpenAI 兼容视觉模型，配置保存在本地浏览器</p>
+            <p class="muted">填写你自己的 OpenAI 兼容视觉模型配置</p>
           </div>
         </div>
         <button id="close-settings" class="btn-close">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-group">
-          <label>API Base URL</label>
+          <label for="cfg-api-base">API Base URL</label>
           <input id="cfg-api-base" type="text" placeholder="例如 https://api.openai.com/v1 或通义千问/智谱兼容地址" />
         </div>
         <div class="form-group">
-          <label>API Key</label>
-          <input id="cfg-api-key" type="password" placeholder="sk-..." />
+          <label for="cfg-api-key">你的 API Key</label>
+          <input id="cfg-api-key" type="password" autocomplete="off" placeholder="填写你在模型服务商申请的 Key" />
         </div>
         <div class="form-group">
-          <label>视觉模型名称（Model）</label>
+          <label for="cfg-model">视觉模型名称（Model）</label>
           <input id="cfg-model" type="text" placeholder="例如 gpt-4o-mini / qwen-vl-plus / glm-4v-flash" />
         </div>
         <div class="settings-tip">
-          填写你自己的 API Key 即可启用图片识别。也可以使用内置示例或手动选题。
+          本站不提供公用 Key。配置只保存在当前浏览器，识图调用计入所填 Key 对应的模型账户。手动选题、内置示例和报告下载无需配置。
         </div>
         <div class="modal-footer-actions">
           <button id="clear-settings" class="btn-ghost">清空配置</button>
@@ -154,7 +154,7 @@
   <main id="relations-page" class="relations-page hidden"></main>
 
   <script src="./starmap.js?v=20261204-relations"></script>
-  <script src="./diagnose.js?v=20261205-diagnosis-upload"></script>
-  <script src="./app.js?v=20261204-diagnosis-report"></script>
+  <script src="./diagnose.js?v=20261205-own-vision-key"></script>
+  <script src="./app.js?v=20261205-own-vision-key"></script>
 </body>
 </html>
